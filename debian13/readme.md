@@ -20,6 +20,19 @@ I lost internet connectivity behind NordVPN after updating to 4.5.0 on my debian
 
 I don't have plans to write any type of migration script to go from debian 12 to 13. This lxc is so fast to create using this script, it wouldn't make sense.
 
+> [!NOTE]
+> **Fork addition:** `upgrade-12-to-13.sh` upgrades an existing Debian 12 container in place, keeping everything else on it (e.g. AdGuard Home).
+> It switches iptables-persistent to a native nftables table (allowing whatever services are listening, with automatic rollback if you don't confirm), moves the forwarding settings out of `/etc/sysctl.conf`, upgrades to Debian 13, and verifies after the reboot.
+> Snapshot the container first, update the Proxmox host, and run it from `pct enter <id>` or inside tmux.
+>
+> ```bash
+> wget https://raw.githubusercontent.com/Oinkweil/nordlynx-router/refs/heads/main/debian13/upgrade-12-to-13.sh
+> chmod +x upgrade-12-to-13.sh
+> ./upgrade-12-to-13.sh check     # shows what it detected; changes nothing
+> ./upgrade-12-to-13.sh           # firewall step, then the upgrade
+> ./upgrade-12-to-13.sh verify    # after the reboot
+> ```
+
 ```bash
 wget https://raw.githubusercontent.com/theOtherLuke/nordlynx-router/refs/heads/main/debian13/setup-13.sh
 
@@ -29,7 +42,7 @@ curl https://raw.githubusercontent.com/theOtherLuke/nordlynx-router/refs/heads/m
 
 # and then
 
-chmod +x setup setup-13.sh
+chmod +x setup-13.sh
 ./setup-13.sh
 ```
 ### Create the container

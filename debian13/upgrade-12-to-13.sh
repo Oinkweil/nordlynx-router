@@ -164,9 +164,10 @@ ${udp_line:-        # (no UDP services found)}
 
     chain forward {
         type filter hook forward priority filter; policy drop;
-        # LAN -> internet only through the tunnel, so nothing leaks if the VPN drops
-        iifname \$LAN_IF oifname \$VPN_IF accept
-        iifname \$VPN_IF oifname \$LAN_IF ct state established,related accept
+        # Clients may arrive on either interface (e.g. OPNsense routing to the WAN-side
+        # address), but they only ever leave through the tunnel: nothing leaks if the VPN drops
+        iifname { \$LAN_IF, \$WAN_IF } oifname \$VPN_IF accept
+        iifname \$VPN_IF oifname { \$LAN_IF, \$WAN_IF } ct state established,related accept
     }
 
     chain postrouting {
@@ -246,7 +247,7 @@ apply_firewall() {
     echo "      Allowed in on LAN and WAN (nothing on $VPN_IF):"
     printf '        %s\n' "${SERVICE_REPORT[@]}"
     (( ${#SKIPPED_PORTS[@]} )) && echo "      Skipped (ephemeral): ${SKIPPED_PORTS[*]}"
-    echo "      Forwarding: $LAN_IF -> $VPN_IF only (traffic stops if the VPN is down)"
+    echo "      Forwarding: $LAN_IF/$WAN_IF -> $VPN_IF only (traffic stops if the VPN is down)"
     echo
     warn "If a service is missing (e.g. AdGuard Home was stopped), answer no and re-run with it running, or use EXTRA_TCP/EXTRA_UDP."
     confirm "Switch to this ruleset now? It rolls back automatically after ${ROLLBACK_SECS}s unless you confirm." || die "Cancelled; nothing changed."

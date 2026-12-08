@@ -12,15 +12,23 @@ c_wht='\e[1;37m'
 c_rst='\e[0m'
 
 ### VARIABLES
-url_sysctl="https://raw.githubusercontent.com/theOtherLuke/nordlynx-router/refs/heads/main/debian13/config-files/sysctl.conf"
-url_sysctl_service="https://raw.githubusercontent.com/theOtherLuke/nordlynx-router/refs/heads/main/debian13/config-files/load-sysctl.service"
-url_nftables="https://raw.githubusercontent.com/theOtherLuke/nordlynx-router/refs/heads/main/debian13/config-files/nftables.conf"
-url_dnsmasq="https://raw.githubusercontent.com/theOtherLuke/nordlynx-router/refs/heads/main/debian13/config-files/dnsmasq.conf"
-url_net_cfg="https://raw.githubusercontent.com/theOtherLuke/nordlynx-router/refs/heads/main/debian13/config-files/interfaces"
+# Point this at your own fork to use your copies of the config files.
+# Or override without editing: REPO_BASE=https://raw.githubusercontent.com/<you>/nordlynx-router/refs/heads/main ./setup-13.sh
+repo_base="${REPO_BASE:-https://raw.githubusercontent.com/Oinkweil/nordlynx-router/refs/heads/main}"
+url_sysctl="${repo_base}/debian13/config-files/sysctl.conf"
+url_sysctl_service="${repo_base}/debian13/config-files/load-sysctl.service"
+url_nftables="${repo_base}/debian13/config-files/nftables.conf"
+url_dnsmasq="${repo_base}/debian13/config-files/dnsmasq.conf"
+url_net_cfg="${repo_base}/debian13/config-files/interfaces"
 url_nord_installer="https://downloads.nordcdn.com/apps/linux/install.sh"
-url_monitor_service="https://raw.githubusercontent.com/theOtherLuke/nordlynx-router/refs/heads/main/monitor-script/install-monitor-service.sh"
-url_webui="https://raw.githubusercontent.com/theOtherLuke/nordlynx-router/refs/heads/main/webui/setup-webui.sh"
-apt_packages=(dnsmasq)
+url_monitor_unit="${repo_base}/monitor-script/cli-script/nordvpn-net-monitor.service"
+url_monitor_script="${repo_base}/monitor-script/cli-script/connect-nord.sh"
+url_monitor_conf="${repo_base}/monitor-script/cli-script/connect-nord.conf"
+url_webui="${repo_base}/webui/setup-webui.sh"
+# nftables: firewall/NAT (not always present in LXC templates)
+# bind9-dnsutils: dig, used to validate DNS servers
+# netcat-openbsd + openssl: used by the monitor service's connectivity check
+apt_packages=(dnsmasq nftables bind9-dnsutils netcat-openbsd openssl wget ca-certificates)
 
 ### PRINTF FORMATS
 fmt_menu_header="${c_mag}===== %s =====${c_rst}\n"
@@ -140,7 +148,7 @@ menuitem-status() {
 query() {
     message="$@"
     printf "\e[s${c_cyn} %s${c_blu}" "$message" >&2
-    read -r answer
+    read -r answer < /dev/tty
     printf "%s" "$answer"
     printf "\n" >&2
 }
@@ -225,10 +233,6 @@ write-files() {
     sed -i "s/__DHCP_LEASE__/$dhcp_lease/g" /etc/dnsmasq.conf
     sed -i "s/__GATEWAY__/$lan_ip/g" /etc/dnsmasq.conf
     sed -i "s/__DNS_SERVERS__/$nameserver/g" /etc/dnsmasq.conf
-    cat <<\EOF >> /root/.bashrc
-source /root/connect-nord.conf
-alias nord-connect='nordvpn c $connect_options'
-EOF
     update-dots finish
 }
 
@@ -342,7 +346,7 @@ query-dns-address() {
         fi
     done
     printf '\e[s'
-    while nameserver=$(query "Enter an ipv4 address for the LAN interface (comma separated for multiple) : "); do
+    while nameserver=$(query "Enter DNS server ipv4 address(es) (comma separated for multiple) : "); do
         local bad_ns=false
         local -A ns=()
         local -a ns1=()
@@ -367,8 +371,8 @@ query-dns-address() {
                 [[ ${ns[$n]} == "invalid" ]] && c_stat=${c_red} || c_stat=${c_grn}
                 printf "${c_blu}%-15s - ${c_stat}%s${c_rst}\n" "$n" "${ns[$n]}" >&2
             done
-            printf "${c_cyn} %s${c_blu}" "Pleas enter valid DNS server(s). Press [enter] to continue..." >&2
-            read -r answer
+            printf "${c_cyn} %s${c_blu}" "Please enter valid DNS server(s). Press [enter] to continue..." >&2
+            read -r answer < /dev/tty
             printf '\e[u\e[2A\e[J'
         else
             printf '\e[J\e[s'
@@ -545,8 +549,7 @@ configure-monitor-service() {
         for group in "${groups[@]}"; do
             [[ ${#group} -gt $max_len ]] && max_len=${#group}
         done
-        (( max_len + 3 ))
-        export menu_col_width=$max_len
+        export menu_col_width=$((max_len+3))
         for (( i=0; i<${#groups[@]}; i++ )); do
             (( (i+1) % 3 ==0 )) && flag="" || flag="__NO__"
             menuitem "$i" "${groups[$i]}" "$flag"
@@ -572,9 +575,11 @@ install-monitor-service() {
     printf "$fmt_working" "Fetching service files"
     working-dots &
     dots_pid=$!
-    wget -qO /etc/systemd/system/nordvpn-net-monitor.service https://raw.githubusercontent.com/theOtherLuke/nordlynx-router/refs/heads/main/monitor-script/cli-script/nordvpn-net-monitor.service || { printf "$fmt_error" "Failed to fetch nordvpn-net-monitor.service"; exit 10; }
-    wget -qO /root/connect-nord.sh https://raw.githubusercontent.com/theOtherLuke/nordlynx-router/refs/heads/main/monitor-script/cli-script/connect-nord.sh || { printf "$fmt_error" "Failed to fetch connect-nord.sh"; exit 11; }
-    wget -qO /root/connect-nord.conf https://raw.githubusercontent.com/theOtherLuke/nordlynx-router/refs/heads/main/monitor-script/cli-script/connect-nord.conf || { printf "$fmt_error" "Failed to fetch connect-nord.conf"; exit 12; }
+    wget -qO /etc/systemd/system/nordvpn-net-monitor.service "$url_monitor_unit" || { printf "$fmt_error" "Failed to fetch nordvpn-net-monitor.service"; exit 10; }
+    wget -qO /root/connect-nord.sh "$url_monitor_script" || { printf "$fmt_error" "Failed to fetch connect-nord.sh"; exit 11; }
+    wget -qO /root/connect-nord.conf "$url_monitor_conf" || { printf "$fmt_error" "Failed to fetch connect-nord.conf"; exit 12; }
+    # fix a typo in older copies of connect-nord.sh (harmless if already fixed)
+    sed -i 's/sysetmctl/systemctl/g' /root/connect-nord.sh
     update-dots finish
     printf "$fmt_working" "Configuring files"
     working-dots &
@@ -593,6 +598,13 @@ install-monitor-service() {
     else
         sed -i "s/c_options//g" /root/connect-nord.conf
     fi
+    # convenience alias; added once, and only alongside the monitor's conf
+    if ! grep -q 'nord-router alias' /root/.bashrc 2>/dev/null; then
+        cat <<\EOF >> /root/.bashrc
+# nord-router alias
+[[ -f /root/connect-nord.conf ]] && source /root/connect-nord.conf && alias nord-connect='nordvpn c $connect_options'
+EOF
+    fi
     update-dots finish
     printf "$fmt_working" "Enabling service"
     working-dots &
@@ -607,6 +619,7 @@ restart-services() {
     printf "$fmt_working" "nftables"
     working-dots &
     dots_pid=$!
+    systemctl enable nftables &> /dev/null
     systemctl restart nftables &> /dev/null
     printf "\n$fmt_working" "dnsmasq"
     systemctl restart dnsmasq &> /dev/null
@@ -707,7 +720,7 @@ if [[ $not_nord == false ]]; then
         response="${response:-y}"
         if [[ $response =~ [YyNn] ]]; then
             if [[ $response =~ [Yy] ]]; then
-                if bash < <(wget -qO - https://raw.githubusercontent.com/theOtherLuke/nordlynx-router/refs/heads/main/webui/setup-webui.sh); then
+                if bash < <(wget -qO - "$url_webui"); then
                     printf "$fmt_info" "You can access the webui at: https://${lan_ip}:1776"
                 else
                     printf "$fmt_warn" "Error installing webui. Non-critical error"
@@ -724,7 +737,7 @@ fi
 restart-services
 
 printf "$fmt_info" "Router setup complete!"
-printf "$fmt_info" "You can connect/reconnect using 'nord-connect'."
+[[ -f /root/connect-nord.conf ]] && printf "$fmt_info" "You can connect/reconnect using 'nord-connect'."
 printf "$fmt_info" "Connect options may be modified by editing /root/connect-nord.conf"
 
 query "Press [enter] to reboot..."

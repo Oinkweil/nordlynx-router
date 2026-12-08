@@ -321,14 +321,21 @@ EOF
 
 ### UPGRADE STEP
 upgrade_os() {
-    case $(debian_major) in
+    # Safe to re-run: if an earlier run stopped partway (e.g. a download failed while
+    # the VPN reconnected), running it again finishes the remaining steps.
+    local major resuming=false
+    major=$(debian_major)
+    case $major in
         12) ;;
-        13) info "Already on Debian 13."; fix_sysctl; return 0 ;;
-        *)  die "This isn't Debian 12 (/etc/debian_version: $(cat /etc/debian_version 2>/dev/null))." ;;
+        13) resuming=true ;;
+        *)  die "This isn't Debian 12 or 13 (/etc/debian_version: $(cat /etc/debian_version 2>/dev/null))." ;;
     esac
     firewall_done || die "Do the firewall step first: $0 firewall"
+    if [[ $resuming == true ]]; then
+        info "Already on Debian 13; finishing any remaining upgrade steps."
+    fi
 
-    if [[ -n ${SSH_CONNECTION:-} && -z ${TMUX:-} && -z ${STY:-} ]]; then
+    if [[ $resuming == false && -n ${SSH_CONNECTION:-} && -z ${TMUX:-} && -z ${STY:-} ]]; then
         warn "You're on SSH without tmux/screen. If the session drops mid-upgrade, dpkg is left half-done."
         warn "Safer: run this from the Proxmox host with 'pct enter <id>', or inside tmux."
         confirm "Continue anyway?" || die "Cancelled."
@@ -337,13 +344,20 @@ upgrade_os() {
     free_mb=$(df -Pm / | awk 'NR == 2 { print $4 }')
     (( free_mb < 1024 )) && warn "Only ${free_mb} MB free on /. The upgrade may need about 1 GB."
     [[ -n $(apt-mark showhold) ]] && warn "Held packages: $(apt-mark showhold | xargs). They may block the upgrade."
-    echo
-    warn "Before continuing: take a Proxmox snapshot, and make sure the Proxmox host is fully updated"
-    warn "(older Proxmox versions refuse to start containers that report Debian 13)."
-    confirm "Snapshot taken and ready to upgrade to Debian 13?" || die "Cancelled."
+    if [[ $resuming == false ]]; then
+        echo
+        warn "Before continuing: take a Proxmox snapshot, and make sure the Proxmox host is fully updated"
+        warn "(older Proxmox versions refuse to start containers that report Debian 13)."
+        confirm "Snapshot taken and ready to upgrade to Debian 13?" || die "Cancelled."
+    fi
+    nordvpn status 2>/dev/null | grep -q "Status: Connected" \
+        || warn "NordVPN isn't connected; with the kill switch on, downloads may fail. Connect first if they do."
+    local retry="If a download failed, check 'nordvpn status', then re-run: $0 upgrade"
 
-    mkdir -p "$BACKUP_DIR/apt"
-    cp -a /etc/apt/sources.list /etc/apt/sources.list.d "$BACKUP_DIR/apt/" 2>/dev/null
+    if [[ ! -d $BACKUP_DIR/apt ]]; then   # keep the original bookworm sources on re-runs
+        mkdir -p "$BACKUP_DIR/apt"
+        cp -a /etc/apt/sources.list /etc/apt/sources.list.d "$BACKUP_DIR/apt/" 2>/dev/null
+    fi
     local f
     for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
         [[ -f $f ]] && grep -q 'bookworm' "$f" && sed -i -E 's/\bbookworm\b/trixie/g' "$f" && echo "      updated $f"
@@ -352,11 +366,12 @@ upgrade_os() {
     export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
     local apt=(apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
     info "Updating package lists"
-    apt-get update || die "apt-get update failed. Sources backed up in $BACKUP_DIR/apt"
+    apt-get update || die "apt-get update failed (sources backed up in $BACKUP_DIR/apt). $retry"
+    dpkg --force-confdef --force-confold --configure -a || die "dpkg couldn't finish configuring packages. Fix the error above, then re-run: $0 upgrade"
     info "Minimal upgrade"
-    "${apt[@]}" upgrade --without-new-pkgs || die "Minimal upgrade failed. Fix the error above, then run: $0 upgrade"
+    "${apt[@]}" upgrade --without-new-pkgs || die "Minimal upgrade failed. $retry"
     info "Full upgrade"
-    "${apt[@]}" full-upgrade || die "Full upgrade failed. Fix the error above, then run: $0 upgrade"
+    "${apt[@]}" full-upgrade || die "Full upgrade failed. $retry"
 
     info "Installing tools used by the router scripts"
     "${apt[@]}" install nftables bind9-dnsutils netcat-openbsd openssl ca-certificates >/dev/null \

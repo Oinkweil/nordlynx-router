@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 #
 # setup-13.sh
-# Sets up Debian 13 as a NordVPN (NordLynx) router, or as a basic router.
+# Sets up Debian 13 as a NordVPN (NordLynx) router, or as a basic router,
+# optionally with AdGuard Home for network-wide ad and tracker blocking.
 # Works in a Proxmox LXC container, in a VM, or on bare metal.
 #
 # Download and run it locally (it asks questions, so it can't be piped into bash):
@@ -32,6 +33,7 @@ url_monitor_unit="${repo_base}/monitor-script/cli-script/nordvpn-net-monitor.ser
 url_monitor_script="${repo_base}/monitor-script/cli-script/connect-nord.sh"
 url_monitor_conf="${repo_base}/monitor-script/cli-script/connect-nord.conf"
 url_webui="${repo_base}/webui/setup-webui.sh"
+url_adguard_installer="https://raw.githubusercontent.com/AdguardTeam/AdGuardHome/master/scripts/install.sh"
 # nftables: firewall/NAT; bind9-dnsutils: dig (DNS checks)
 # netcat-openbsd + openssl: used by the optional monitor service
 base_packages=(nftables bind9-dnsutils netcat-openbsd openssl wget ca-certificates iproute2)
@@ -68,6 +70,8 @@ not_nord=false
 use_dhcp=true
 ssh_on_wan=false
 webui_installed=false
+use_adguard=false
+adguard_on_wan=false
 
 ### PLATFORM
 is_lxc=false
@@ -327,6 +331,21 @@ query-lan-address() {
     done
 }
 
+query-adguard() {
+    printf '\n'
+    printf "$fmt_info" "AdGuard Home blocks ads and trackers for every device that uses this box for DNS." >&2
+    [[ $(query-yn "Install AdGuard Home?" n) == y ]] && use_adguard=true || use_adguard=false
+}
+
+query-adguard-wan() {
+    [[ $use_adguard == true ]] || return 0
+    local default=n
+    [[ $ssh_on_wan == true ]] && default=y
+    printf '\n'
+    [[ $(query-yn "Allow AdGuard Home (DNS and web interface) from the WAN side (${wan_if}) too?" "$default") == y ]] \
+        && adguard_on_wan=true || adguard_on_wan=false
+}
+
 query-dhcp-server() {
     printf '\n'
     printf "$fmt_info" "Skip DHCP if your main router (e.g. OPNsense) just uses this box as a gateway." >&2
@@ -385,6 +404,11 @@ query-dhcp-lease() {
 
 query-dns-address() {
     printf '\n'
+    if [[ $use_adguard == true ]]; then
+        nameserver="$lan_ip"
+        printf "$fmt_info" "DHCP clients will use AdGuard Home (${lan_ip}) for DNS." >&2
+        return
+    fi
     if [[ $(query-yn "Do you want to specify DNS server(s) for DHCP clients? (default: ${lan_ip})" n) == n ]]; then
         nameserver="$lan_ip"
         return
@@ -448,6 +472,11 @@ confirm-settings() {
         echo "LAN ipv4 Address : ${lan_ip}/24"
         echo "LAN address set  : $(network-backend-description)"
         echo "SSH from WAN     : $([[ $ssh_on_wan == true ]] && echo yes || echo no)"
+        if [[ $use_adguard == true ]]; then
+            echo "AdGuard Home     : yes$([[ $adguard_on_wan == true ]] && echo ", from LAN and WAN" || echo ", from LAN")"
+        else
+            echo "AdGuard Home     : no"
+        fi
         if [[ $use_dhcp == true ]]; then
             echo "DHCP server      : on"
             echo "DNS Server(s)    : ${nameserver}"
@@ -600,26 +629,66 @@ configure-dnsmasq() {
     working-dots & dots_pid=$!
     apt install dnsmasq -y &> /dev/null || { printf "$fmt_error" "Failed to install dnsmasq"; exit 4; }
     mkdir -p /etc/dnsmasq.d
-    cat > "$DNSMASQ_FILE" <<EOF
-# DHCP and DNS for the router's LAN side (written by setup-13.sh)
-interface=${lan_if}
-bind-dynamic
-no-dhcp-interface=${wan_if}
-dhcp-range=${dhcp_start},${dhcp_end},255.255.255.0,${dhcp_lease}
-dhcp-option=option:router,${lan_ip}
-dhcp-option=option:dns-server,${nameserver}
-EOF
+    {
+        echo "# DHCP$([[ $use_adguard == true ]] || echo " and DNS") for the router's LAN side (written by setup-13.sh)"
+        if [[ $use_adguard == true ]]; then
+            echo "# DNS is off here (port=0): AdGuard Home answers DNS on port 53"
+            echo "port=0"
+        fi
+        echo "interface=${lan_if}"
+        echo "bind-dynamic"
+        echo "no-dhcp-interface=${wan_if}"
+        echo "dhcp-range=${dhcp_start},${dhcp_end},255.255.255.0,${dhcp_lease}"
+        echo "dhcp-option=option:router,${lan_ip}"
+        echo "dhcp-option=option:dns-server,${nameserver}"
+    } > "$DNSMASQ_FILE"
+    # the package starts dnsmasq with its default config; apply ours now
+    systemctl restart dnsmasq &> /dev/null
     update-dots finish
 }
 
-### FIREWALL
-generate-ruleset() {
-    local lan_tcp="22" lan_udp=""
-    if [[ $use_dhcp == true ]]; then
-        lan_tcp+=", 53"
-        lan_udp="53, 67"
+install-adguard() {
+    printf "$fmt_working" "Installing AdGuard Home"
+    working-dots & dots_pid=$!
+    # if systemd-resolved is running, its stub listener holds port 53; turn just that off
+    if systemctl is-active --quiet systemd-resolved 2> /dev/null; then
+        mkdir -p /etc/systemd/resolved.conf.d
+        printf '[Resolve]\nDNSStubListener=no\n' > /etc/systemd/resolved.conf.d/adguardhome.conf
+        ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf
+        systemctl restart systemd-resolved &> /dev/null
     fi
-    [[ $webui_installed == true ]] && lan_tcp+=", 1776, 8080"
+    local tmp log=/var/log/adguardhome-install.log
+    tmp=$(mktemp)
+    # AdGuard's official installer: puts it in /opt/AdGuardHome and installs the service
+    if wget -qO "$tmp" "$url_adguard_installer" && sh "$tmp" -v > "$log" 2>&1; then
+        update-dots finish
+    else
+        kill "$dots_pid" &> /dev/null
+        printf "\n"
+        printf "$fmt_warn" "AdGuard Home didn't install (log: $log). Non-critical: you can install it later."
+        use_adguard=false
+        adguard_on_wan=false
+    fi
+    rm -f "$tmp"
+}
+
+### FIREWALL
+join-ports() { local IFS=,; printf '%s' "$*" | sed 's/,/, /g'; }
+
+generate-ruleset() {
+    local -a lan_tcp=(22) lan_udp=() wan_tcp=() wan_udp=()
+    if [[ $use_dhcp == true ]]; then
+        lan_udp+=(67)
+        # dnsmasq answers DNS too, unless AdGuard Home does
+        [[ $use_adguard == true ]] || { lan_tcp+=(53); lan_udp+=(53); }
+    fi
+    if [[ $use_adguard == true ]]; then
+        # DNS, web interface, first-run setup wizard
+        lan_tcp+=(53 80 3000); lan_udp+=(53)
+        [[ $adguard_on_wan == true ]] && { wan_tcp+=(53 80 3000); wan_udp+=(53); }
+    fi
+    [[ $ssh_on_wan == true ]] && wan_tcp=(22 "${wan_tcp[@]}")
+    [[ $webui_installed == true ]] && lan_tcp+=(1776 8080)
 
     cat <<EOF
 #!/usr/sbin/nft -f
@@ -627,7 +696,7 @@ generate-ruleset() {
 #
 # Everything is in its own table, so reloading this file
 # (systemctl restart nftables) never touches the rules NordVPN adds itself.
-# To allow another service on this box (e.g. AdGuard Home), add its port to the
+# To allow another service on this box, add its port to the
 # tcp/udp dport lines in "input", then run: systemctl restart nftables
 
 define LAN_IF = "$lan_if"
@@ -662,9 +731,10 @@ EOF
     echo '        iifname { $LAN_IF, $WAN_IF } icmp type echo-request accept'
     echo
     echo '        # services on this box'
-    echo "        iifname \$LAN_IF tcp dport { $lan_tcp } accept"
-    [[ -n $lan_udp ]] && echo "        iifname \$LAN_IF udp dport { $lan_udp } accept"
-    [[ $ssh_on_wan == true ]] && echo '        iifname $WAN_IF tcp dport 22 accept'
+    echo "        iifname \$LAN_IF tcp dport { $(join-ports "${lan_tcp[@]}") } accept"
+    (( ${#lan_udp[@]} )) && echo "        iifname \$LAN_IF udp dport { $(join-ports "${lan_udp[@]}") } accept"
+    (( ${#wan_tcp[@]} )) && echo "        iifname \$WAN_IF tcp dport { $(join-ports "${wan_tcp[@]}") } accept"
+    (( ${#wan_udp[@]} )) && echo "        iifname \$WAN_IF udp dport { $(join-ports "${wan_udp[@]}") } accept"
     if [[ $not_nord == false ]]; then
         echo
         echo '        # NordLynx (WireGuard) packets from Nord servers'
@@ -943,7 +1013,8 @@ everything through NordVPN. It works in a Proxmox LXC container, a VM, or on bar
 $(printf "${c_blu}")
     Detected platform : ${platform}
     Network settings  : $(network-backend-description)
-    Packages          : ${base_packages[*]} (+ dnsmasq if you want DHCP)
+    Packages          : ${base_packages[*]}
+                        (+ dnsmasq if you want DHCP, AdGuard Home if you want it)
 $(printf "${c_rst}")
 EOF
 
@@ -982,6 +1053,7 @@ EOF
 
         clear
         query-lan-address
+        query-adguard
         query-dhcp-server
         if [[ $use_dhcp == true ]]; then
             query-dhcp-start
@@ -990,12 +1062,14 @@ EOF
             query-dns-address
         fi
         query-ssh-wan
+        query-adguard-wan
         confirm-settings && break
     done
 
     write-sysctl
     write-router-conf
     configure-network
+    [[ $use_adguard == true ]] && install-adguard
     [[ $use_dhcp == true ]] && configure-dnsmasq
 
     if [[ $not_nord == false ]]; then
@@ -1024,7 +1098,11 @@ EOF
     printf "\n"
     printf "$fmt_info" "Router setup complete!"
     [[ -f /root/connect-nord.conf ]] && printf "$fmt_info" "You can connect/reconnect using 'nord-connect' (options in /root/connect-nord.conf)."
-    printf "$fmt_info" "To allow another service on this box later (e.g. AdGuard Home), add its port in $NFT_CONF."
+    printf "$fmt_info" "To allow another service on this box later, add its port in $NFT_CONF."
+    if [[ $use_adguard == true ]]; then
+        printf "$fmt_info" "After the reboot, finish AdGuard Home's setup at http://${lan_ip}:3000"
+        printf "$fmt_info" "(keep its defaults: web interface on port 80, DNS on port 53, all interfaces)."
+    fi
     if [[ $not_nord == false ]]; then
         printf "$fmt_info" "Add your LAN-side subnets to NordVPN's allowlist: nordvpn allowlist add subnet <x.x.x.x/24>"
     fi

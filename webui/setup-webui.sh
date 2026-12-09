@@ -22,6 +22,10 @@
 # CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
 # TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 # SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+# Where to fetch the webui files from (setup-13.sh passes its own REPO_BASE)
+repo_base="${REPO_BASE:-https://raw.githubusercontent.com/Oinkweil/nordlynx-router/refs/heads/main}"
+
 cleanup() {
     pkill -P $$
     echo -e "\e[0m"
@@ -63,18 +67,18 @@ update-dots
 
 # download files
 echo -ne "\e[1;34mDownloading files...\e[s"
-wget "https://raw.githubusercontent.com/theOtherLuke/nordlynx-router/refs/heads/main/webui/node-server/index.js" -qO /root/webui/index.js || exit 1
-wget "https://raw.githubusercontent.com/theOtherLuke/nordlynx-router/refs/heads/main/webui/node-server/launcher.sh" -qO /root/webui/launcher.sh || exit 1
-wget "https://raw.githubusercontent.com/theOtherLuke/nordlynx-router/refs/heads/main/webui/node-server/package-lock.json" -qO /root/webui/package-lock.json || exit 1
-wget "https://raw.githubusercontent.com/theOtherLuke/nordlynx-router/refs/heads/main/webui/node-server/package.json" -qO /root/webui/package.json || exit 1
-wget "https://raw.githubusercontent.com/theOtherLuke/nordlynx-router/refs/heads/main/webui/node-server/public/style.css" -qO /root/webui/public/style.css || exit 1
-wget "https://raw.githubusercontent.com/theOtherLuke/nordlynx-router/refs/heads/main/webui/node-server/scripts/about.sh" -qO /root/webui/scripts/about.sh || exit 1
-wget "https://raw.githubusercontent.com/theOtherLuke/nordlynx-router/refs/heads/main/webui/node-server/scripts/get-host-ip.sh" -qO /root/webui/scripts/get-host-ip.sh || exit 1
-wget "https://raw.githubusercontent.com/theOtherLuke/nordlynx-router/refs/heads/main/webui/node-server/scripts/get-nord.sh" -qO /root/webui/scripts/get-nord.sh || exit 1
-wget "https://raw.githubusercontent.com/theOtherLuke/nordlynx-router/refs/heads/main/webui/node-server/scripts/login.sh" -qO /root/webui/login.sh || exit 1
-wget "https://raw.githubusercontent.com/theOtherLuke/nordlynx-router/refs/heads/main/webui/node-server/scripts/toggle-setting.sh" -qO /root/webui/scripts/toggle-setting.sh || exit 1
-wget "https://raw.githubusercontent.com/theOtherLuke/nordlynx-router/refs/heads/main/webui/node-server/views/index.ejs" -qO /root/webui/views/index.ejs || exit 1
-wget "https://raw.githubusercontent.com/theOtherLuke/nordlynx-router/refs/heads/main/webui/systemd-service/nord-webui.service" -qO /etc/systemd/system/nord-webui.service || exit 1
+wget "${repo_base}/webui/node-server/index.js" -qO /root/webui/index.js || exit 1
+wget "${repo_base}/webui/node-server/launcher.sh" -qO /root/webui/launcher.sh || exit 1
+wget "${repo_base}/webui/node-server/package-lock.json" -qO /root/webui/package-lock.json || exit 1
+wget "${repo_base}/webui/node-server/package.json" -qO /root/webui/package.json || exit 1
+wget "${repo_base}/webui/node-server/public/style.css" -qO /root/webui/public/style.css || exit 1
+wget "${repo_base}/webui/node-server/scripts/about.sh" -qO /root/webui/scripts/about.sh || exit 1
+wget "${repo_base}/webui/node-server/scripts/get-host-ip.sh" -qO /root/webui/scripts/get-host-ip.sh || exit 1
+wget "${repo_base}/webui/node-server/scripts/get-nord.sh" -qO /root/webui/scripts/get-nord.sh || exit 1
+wget "${repo_base}/webui/node-server/scripts/login.sh" -qO /root/webui/login.sh || exit 1
+wget "${repo_base}/webui/node-server/scripts/toggle-setting.sh" -qO /root/webui/scripts/toggle-setting.sh || exit 1
+wget "${repo_base}/webui/node-server/views/index.ejs" -qO /root/webui/views/index.ejs || exit 1
+wget "${repo_base}/webui/systemd-service/nord-webui.service" -qO /etc/systemd/system/nord-webui.service || exit 1
 # echo -e ".\e[0m"
 update-dots
 

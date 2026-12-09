@@ -1,5 +1,15 @@
 #!/usr/bin/env bash
 
+# setup-13.sh records the LAN address here; use it when present
+if [[ -f /etc/nord-router.conf ]]; then
+    # shellcheck disable=SC1091
+    . /etc/nord-router.conf
+    if [[ -n ${LAN_IP:-} ]]; then
+        echo "$LAN_IP"
+        exit 0
+    fi
+fi
+
 # check which network daemon we are using and return the configured ipv4 for the lan
 if [[ -f /etc/netplan/config-lan.yaml ]] && which netplan &>/dev/null; then
     # check for yq and install if missing

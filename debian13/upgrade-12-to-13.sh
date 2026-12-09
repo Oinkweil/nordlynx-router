@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 #
 # upgrade-12-to-13.sh
-# In-place upgrade of a nordlynx-router container from Debian 12 (iptables-persistent)
-# to Debian 13 (native nftables). Other services on the container (e.g. AdGuard Home)
-# are left alone, and the new firewall allows every service that is listening when
-# the script runs.
+# In-place upgrade of a nordlynx-router system (Proxmox LXC container, VM or bare metal)
+# from Debian 12 (iptables-persistent) to Debian 13 (native nftables). Other services on
+# it (e.g. AdGuard Home) are left alone, and the new firewall allows every service that
+# is listening when the script runs.
 #
-# Take a Proxmox snapshot first. Run from the Proxmox console (pct enter <id>) or
-# inside tmux/screen, so a dropped SSH session can't interrupt the upgrade.
+# Take a snapshot or backup first. Run it from a console (pct enter <id> for a container,
+# the VM console otherwise) or inside tmux/screen, so a dropped SSH session can't
+# interrupt the upgrade.
 #
 # Usage: ./upgrade-12-to-13.sh [check|firewall|upgrade|verify|all]
 #   check     show what was detected and the ruleset that would be used (no changes)
@@ -338,7 +339,7 @@ upgrade_os() {
 
     if [[ $resuming == false && -n ${SSH_CONNECTION:-} && -z ${TMUX:-} && -z ${STY:-} ]]; then
         warn "You're on SSH without tmux/screen. If the session drops mid-upgrade, dpkg is left half-done."
-        warn "Safer: run this from the Proxmox host with 'pct enter <id>', or inside tmux."
+        warn "Safer: run it from a console ('pct enter <id>' for a container), or inside tmux."
         confirm "Continue anyway?" || die "Cancelled."
     fi
     local free_mb
@@ -347,9 +348,13 @@ upgrade_os() {
     [[ -n $(apt-mark showhold) ]] && warn "Held packages: $(apt-mark showhold | xargs). They may block the upgrade."
     if [[ $resuming == false ]]; then
         echo
-        warn "Before continuing: take a Proxmox snapshot, and make sure the Proxmox host is fully updated"
-        warn "(older Proxmox versions refuse to start containers that report Debian 13)."
-        confirm "Snapshot taken and ready to upgrade to Debian 13?" || die "Cancelled."
+        if [[ ${IS_LXC:-false} == true ]]; then
+            warn "Before continuing: take a Proxmox snapshot, and make sure the Proxmox host is fully updated"
+            warn "(older Proxmox versions refuse to start containers that report Debian 13)."
+        else
+            warn "Before continuing: take a snapshot or backup of this system."
+        fi
+        confirm "Snapshot or backup taken, and ready to upgrade to Debian 13?" || die "Cancelled."
     fi
     nordvpn status 2>/dev/null | grep -q "Status: Connected" \
         || warn "NordVPN isn't connected; with the kill switch on, downloads may fail. Connect first if they do."
@@ -406,19 +411,22 @@ verify() {
     check "NordVPN connected" 'nordvpn status | grep -q "Status: Connected"'
     check "$VPN_IF interface up" 'ip link show $VPN_IF | grep -q "UP"'
     check "internet reachable (ping 1.1.1.1)" 'ping -c1 -W5 1.1.1.1'
-    check "dnsmasq running" 'systemctl is-active --quiet dnsmasq'
+    # only check optional services that are switched on
+    if systemctl is-enabled --quiet dnsmasq 2>/dev/null; then
+        check "dnsmasq running" 'systemctl is-active --quiet dnsmasq'
+    fi
     if systemctl cat AdGuardHome &>/dev/null; then
         check "AdGuard Home running" 'systemctl is-active --quiet AdGuardHome'
     fi
     if command -v dig &>/dev/null && ss -H -lnu 'sport = :53' | grep -q .; then
         check "DNS answers on this container" 'dig @127.0.0.1 example.com +time=3 +tries=1 +short | grep -q .'
     fi
-    if systemctl cat nordvpn-net-monitor &>/dev/null; then
+    if systemctl is-enabled --quiet nordvpn-net-monitor 2>/dev/null; then
         check "monitor service running" 'systemctl is-active --quiet nordvpn-net-monitor'
     fi
     echo
     if (( failures )); then
-        fail "$failures check(s) failed. Backups are in $BACKUP_DIR; the Proxmox snapshot is the full fallback."
+        fail "$failures check(s) failed. Backups are in $BACKUP_DIR; your snapshot is the full fallback."
         return 1
     fi
     ok "All checks passed. Also confirm OPNsense shows the Nord gateway online."
@@ -430,7 +438,7 @@ preflight() {
     [[ -f /etc/debian_version ]] || die "This isn't Debian."
     local virt
     virt=$(systemd-detect-virt 2>/dev/null)
-    [[ $virt == lxc ]] || warn "Not an LXC container (detected: ${virt:-none}). The script should still work."
+    [[ $virt == lxc ]] && IS_LXC=true || IS_LXC=false
     command -v nordvpn >/dev/null || warn "nordvpn command not found."
     info "Debian $(cat /etc/debian_version), virtualisation: ${virt:-none}"
 }

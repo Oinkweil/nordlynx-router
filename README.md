@@ -1,6 +1,6 @@
 # NordLynx Router for Debian 13
 
-Turn a Debian 13 system into a whole-network NordVPN router: every device that uses it as its gateway goes through NordVPN, using the official NordVPN Linux app and its NordLynx (WireGuard) protocol. It runs in a Proxmox LXC container, in a VM, or on bare metal.
+Turn a Debian 13 system into a whole-network NordVPN router: every device that uses it as its gateway goes through NordVPN, using the official NordVPN Linux app and its NordLynx (WireGuard) protocol. It can also install AdGuard Home to block ads and trackers for the whole network. It runs in a Proxmox LXC container, in a VM, or on bare metal.
 
 ## Thanks
 
@@ -8,7 +8,7 @@ This is a fork of [theOtherLuke/nordlynx-router](https://github.com/theOtherLuke
 
 ## How this fork differs
 
-The original Debian 13 script was written for, and tested in, a Proxmox LXC container. This fork extends it to VMs and bare metal, and adds an in-place upgrade from Debian 12. The setup now detects where it's running. In a container it leaves the network settings to Proxmox. Elsewhere it writes the LAN address properly with ifupdown or netplan, and leaves any existing settings commented out rather than deleted. The firewall is generated as a single nftables table of its own, so reloading it no longer wipes the rules NordVPN adds itself. Traffic can arrive on either interface, for example from a main router that uses the WAN-side address as its gateway, but it only ever leaves through the tunnel, so nothing leaks if the VPN drops. Forwarding settings live in `/etc/sysctl.d`, because Debian 13 no longer reads `/etc/sysctl.conf`. The DHCP server, monitor service and web UI are now optional, SSH can be allowed from the WAN side, the missing packages are installed, and the scripts work when downloaded and run locally. The new `upgrade-12-to-13.sh` converts an existing Debian 12 install from iptables to nftables with automatic rollback, then upgrades it, keeping anything else running on the system, such as AdGuard Home.
+The original Debian 13 script was written for, and tested in, a Proxmox LXC container. This fork extends it to VMs and bare metal, and adds an in-place upgrade from Debian 12. The setup now detects where it's running. In a container it leaves the network settings to Proxmox. Elsewhere it writes the LAN address properly with ifupdown or netplan, and leaves any existing settings commented out rather than deleted. The firewall is generated as a single nftables table of its own, so reloading it no longer wipes the rules NordVPN adds itself. Traffic can arrive on either interface, for example from a main router that uses the WAN-side address as its gateway, but it only ever leaves through the tunnel, so nothing leaks if the VPN drops. Forwarding settings live in `/etc/sysctl.d`, because Debian 13 no longer reads `/etc/sysctl.conf`. The setup can install AdGuard Home, with its DNS lookups going through the tunnel. The DHCP server, monitor service and web UI are now optional, SSH can be allowed from the WAN side, the missing packages are installed, and the scripts work when downloaded and run locally. The new `upgrade-12-to-13.sh` converts an existing Debian 12 install from iptables to nftables with automatic rollback, then upgrades it, keeping anything else running on the system, such as AdGuard Home.
 
 > [!NOTE]
 > The upgrade and the Debian 13 setup have been used on real Proxmox LXC containers. VM and bare-metal support has been tested against generated configs and simulated networks, but not yet on a real VM, so please report anything that doesn't work.
@@ -53,26 +53,32 @@ It asks for:
 
 - **The mode:** a NordVPN router or a basic router.
 - **Interfaces:** which interface is WAN and which is LAN, and the LAN's static address.
-- **DHCP:** whether to run a DHCP server on the LAN side. Skip it if your main router, such as OPNsense, just uses this system as a gateway.
+- **AdGuard Home:** whether to install it, and whether devices on the WAN side may use it as well as those on the LAN. Say yes to the WAN side if your main router reaches this system through its WAN-side address.
+- **DHCP:** whether to run a DHCP server on the LAN side. Skip it if your main router, such as OPNsense, just uses this system as a gateway. With AdGuard Home, the DHCP server hands out AdGuard as the DNS server and doesn't answer DNS itself.
 - **SSH:** whether to allow SSH from the WAN side as well as the LAN. If you're connected over SSH through the WAN interface, it defaults to yes, so you don't lock yourself out.
 - **NordVPN:** your settings, then the login. The login shows a link: open it in your browser, log in, and paste back the "Continue" link.
-- **Optional extras:** the monitor service and the web UI.
+- **Optional extras:** the monitor service and the web UI. The web UI uses ports 1776 and 8080, so it doesn't clash with AdGuard Home.
 
 The system reboots at the end.
 
 ### 3. After setup
 
+- **If you chose AdGuard Home, finish its setup.** After the reboot, open `http://<LAN address>:3000` and follow the setup steps.
+  - Keep the defaults: web interface on port 80 and DNS on port 53, both on all interfaces. The firewall is already open for those ports.
+  - Under **Settings → DNS settings**, its upstream servers are reached through the tunnel. Encrypted upstreams (DNS-over-HTTPS or DNS-over-TLS, which AdGuard uses by default) are a good choice.
+  - Point your devices or your main router's DNS at this system's address.
+  - Port 3000 is only used for that first setup. You can remove it from `/etc/nftables.conf` afterwards.
 - **Allowlist your LAN-side subnets in NordVPN,** so its firewall lets your devices in:
   ```bash
   nordvpn allowlist add subnet 192.168.1.0/24
   ```
   Allowlist subnets, not ports. An allowlisted port lets matching traffic bypass the tunnel.
 - **Point your main router at it.** In OPNsense or pfSense, add a gateway with this system's address, and send the traffic you want protected through that gateway. For gateway monitoring, set the **Monitor IP** to an outside address such as `1.0.0.2`. That way the gateway shows as down when the tunnel is down, not only when the router itself is.
-- **Adding other services later** (for example AdGuard Home on ports 53 and 80): add their ports to the `tcp dport` / `udp dport` lines in `/etc/nftables.conf`, then run:
+- **Adding other services later:** add their ports to the `tcp dport` / `udp dport` lines in `/etc/nftables.conf`, then run:
   ```bash
   systemctl restart nftables
   ```
-- **The system's own DNS:** if you run a DNS server like AdGuard Home on this system, consider using it for the system's own lookups too (in a container, set the DNS server to `127.0.0.1` in Proxmox). Its upstream lookups then also go through the tunnel.
+- **The system's own DNS:** with AdGuard Home installed, consider using it for the system's own lookups too, so they also go through the tunnel. In a container, set the DNS server to `127.0.0.1` in Proxmox. Then check that NordVPN still reconnects by itself (`nordvpn disconnect`, `nordvpn connect`, and a reboot). If it doesn't, point the system at a resolver on an allowlisted subnet instead.
 
 ## Upgrading from Debian 12
 
@@ -110,6 +116,9 @@ Both scripts write `/etc/nftables.conf` with one table, `inet nord_router`:
 - **NAT:** traffic leaving through the tunnel is masqueraded.
 - **Incoming:**
   - Only the services listed are allowed in, plus ping, so gateway monitoring works.
+  - SSH is always allowed from the LAN.
+  - DHCP and DNS are allowed from the LAN when you choose them.
+  - AdGuard Home's ports (53, 80 and 3000) are allowed from the LAN, and from the WAN side too if you choose that.
   - Nothing is accepted from the tunnel itself.
 - **NordVPN's own rules:** they live in separate tables, so restarting nftables never removes them.
 
